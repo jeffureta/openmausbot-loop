@@ -1,0 +1,33 @@
+{
+  "routines": [
+    {
+      "name": "Daily Morning Roster Briefing",
+      "schedule": {
+        "type": "daily",
+        "time": "07:00",
+        "weekdays": [0, 1, 2, 3, 4, 5, 6]
+      },
+      "durationMinutes": 10,
+      "prompt": "Run `loopctl sync --json` and `loopctl briefing morning --json` from {{WORKSPACE_DIR}}. If `error_code` is `AUTH_REQUIRED`, stop immediately and ask the user to run `loopctl auth login`. Otherwise, send a concise morning briefing covering today's and tomorrow's shifts, any recent roster diffs, pending drafts awaiting approval, and unread notices. Never approve or execute drafts without explicit user confirmation."
+    },
+    {
+      "name": "Weekly Sunday Lookahead",
+      "schedule": {
+        "type": "daily",
+        "time": "18:00",
+        "weekdays": [0]
+      },
+      "durationMinutes": 15,
+      "prompt": "Run `loopctl sync --json` and `loopctl briefing weekly --json` from {{WORKSPACE_DIR}}. If `error_code` is `AUTH_REQUIRED`, stop immediately and ask the user to run `loopctl auth login`. Otherwise, summarise the upcoming 7-day shift schedule, remaining annual leave balance, open duty/swap requests, and any roster changes."
+    },
+    {
+      "name": "Shift-Change & Notice Watcher",
+      "schedule": {
+        "type": "interval",
+        "everyMinutes": 120
+      },
+      "durationMinutes": 10,
+      "prompt": "Run `loopctl sync --json` and `loopctl briefing watch --json` from {{WORKSPACE_DIR}}. If `error_code` is `AUTH_REQUIRED`, alert the user once to run `loopctl auth login` and stop. If `has_changes` is `false`, respond with `NOTHING NEW` so the user is not disturbed. Only notify the user if `has_changes` is `true`, highlighting newly added/removed/modified shifts or unread notices."
+    }
+  ]
+}

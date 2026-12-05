@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "loopctl"
+version = "0.1.0"
+description = "Draft-first CLI and automation wrapper for Allocate Loop / EmployeeOnlineHealth"
+readme = "README.md"
+requires-python = ">=3.11"
+license = {text = "MIT"}
+dependencies = []
+
+[project.optional-dependencies]
+browser = ["playwright>=1.49"]
+
+[project.scripts]
+loopctl = "loopctl.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["loopctl*"]
