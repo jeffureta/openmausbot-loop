@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Run unit and privacy hygiene tests
+        run: python3 -m unittest discover -s tests -v
+      - name: CLI mock smoke test
+        env:
+          LOOP_TENANT: DEMO_TENANT
+          LOOP_TRANSPORT: mock
+          LOOP_DATA_DIR: /tmp/loopctl_ci_smoke
+        run: |
+          python3 -m loopctl sync --json
+          python3 -m loopctl roster list --json
+          python3 -m loopctl briefing morning --json
