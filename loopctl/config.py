@@ -25,7 +25,8 @@ class LoopConfig:
     selectors_path: Path | None
     transport_mode: str
     portal_mode: str = "loop"
-    browser_channel: str | None = None
+    browser_channel: str | None = "chrome"
+    chrome_path: Path | None = None
 
     def page_url(self, path: str) -> str:
         """Build a Loop SPA or EmployeeOnlineHealth tenant URL for a given route path."""
@@ -93,7 +94,7 @@ def load_config(env: Mapping[str, str] | None = None) -> LoopConfig:
         or file_cfg.get("profile_dir", "").strip()
         or file_cfg.get("LOOP_PROFILE_DIR", "").strip()
     )
-    profile_dir = Path(raw_profile_dir) if raw_profile_dir else data_dir / "browser-profile"
+    profile_dir = Path(raw_profile_dir) if raw_profile_dir else data_dir / "chrome-profile"
 
     raw_selectors = (
         source.get("LOOP_SELECTORS_PATH", "").strip()
@@ -132,7 +133,14 @@ def load_config(env: Mapping[str, str] | None = None) -> LoopConfig:
         or file_cfg.get("browser_channel", "").strip()
         or file_cfg.get("LOOP_BROWSER_CHANNEL", "").strip()
     )
-    browser_channel = raw_browser_channel or None
+    browser_channel = raw_browser_channel or "chrome"
+
+    raw_chrome_path = (
+        source.get("LOOP_CHROME_PATH", "").strip()
+        or file_cfg.get("chrome_path", "").strip()
+        or file_cfg.get("LOOP_CHROME_PATH", "").strip()
+    )
+    chrome_path = Path(raw_chrome_path) if raw_chrome_path else None
 
     return LoopConfig(
         base_url=base_url,
@@ -143,4 +151,5 @@ def load_config(env: Mapping[str, str] | None = None) -> LoopConfig:
         transport_mode=transport_mode,
         portal_mode=portal_mode,
         browser_channel=browser_channel,
+        chrome_path=chrome_path,
     )

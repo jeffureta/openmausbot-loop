@@ -40,7 +40,7 @@ def _build_parser() -> argparse.ArgumentParser:
     auth_login_p.add_argument(
         "--channel",
         default=None,
-        help="Optional Playwright browser channel (e.g. chrome, msedge).",
+        help="channel used to verify the session; sign-in always uses Google Chrome",
     )
     auth_sub.add_parser("status", parents=[json_parent], help="Check auth status.")
     auth_sub.add_parser("logout", parents=[json_parent], help="Clear auth session.")

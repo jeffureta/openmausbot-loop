@@ -82,7 +82,7 @@ Allocate Loop / EmployeeOnlineHealth portals vary slightly across trusts and ten
    ```bash
    loopctl auth login [--timeout SECONDS] [--channel CHROME_OR_MSEDGE] --json
    ```
-   This launches a headed browser window (defaulting to `https://web.loop.allocate-cloud.co.uk/loop` in `loop` mode, or `EmployeeOnlineHealth/EXAMPLE_TENANT/Roster/AnnualLeave` in `eoh` mode) using an isolated persistent browser profile under `./data/browser-profile`. It uses a hybrid wait flow: it waits past SPA hydration and stays open until settled positive auth is detected or the user gracefully closes the window manually. Sign in manually (including any SSO/2FA).
+   This opens a native Google Chrome window (defaulting to `https://web.loop.allocate-cloud.co.uk/loop` in `loop` mode, or `EmployeeOnlineHealth/EXAMPLE_TENANT/Roster/AnnualLeave` in `eoh` mode) using an isolated persistent profile under `./data/chrome-profile`. Sign in manually (including any SSO/2FA), then quit Chrome with `Cmd+Q` (on macOS) so `loopctl` can verify the saved session headlessly.
 
 2. **Capture redacted DOM & XHR snapshots**:
    ```bash
@@ -111,6 +111,13 @@ All commands support `--json`, returning `{"ok": true, "data": ...}` on success 
 | **Briefings** | `loopctl briefing morning \| weekly \| watch` |
 | **Audit** | `loopctl audit list [--limit 20]` |
 | **Inspect** | `loopctl inspect [--pages all\|roster\|leave\|requests\|bank\|swaps\|notices] [--out ./inspect_output]` |
+
+## Troubleshooting
+
+- **Human-check / CAPTCHA box**: Because `loopctl auth login` opens your real Google Chrome binary without automation flags, you can complete any human verification checkbox normally before quitting Chrome with `Cmd+Q`.
+- **Google "This browser or app may not be secure"**: Ensure you are running `loopctl auth login` (which launches native Google Chrome) rather than an automated Chromium window.
+- **Custom Chrome location (`LOOP_CHROME_PATH`)**: If Google Chrome is installed in a non-standard location, set `LOOP_CHROME_PATH=/path/to/chrome` (or `"chrome_path"` in `config.json`).
+- **macOS "Chrome Safe Storage" Keychain prompt**: When `loopctl` verifies or syncs headlessly after login, macOS may prompt for Keychain access to `Chrome Safe Storage`. Click **Allow** (or **Always Allow**) so headless Chrome can decrypt the saved session cookies.
 
 ## Privacy & Safety Guarantees
 
