@@ -20,6 +20,7 @@ If any command returns `"error_code": "AUTH_REQUIRED"`, **stop immediately** and
 - Sync all or a single scope: `loopctl sync [--scope all|roster|leave|requests|bank|swaps|notices] --json`
 
 ## 2. Read-Only Queries & Briefings
+- Next work day (fast-path): `loopctl roster next --json` (if `NO_ROSTER_DATA`, run at most **1** `loopctl sync --scope roster --json`, then re-run `loopctl roster next --json`)
 - List shifts: `loopctl roster list [--from YYYY-MM-DD --to YYYY-MM-DD] --json`
 - Show shift details: `loopctl roster show <SHIFT_ID> --json`
 - View recent roster changes: `loopctl roster diff --json`
@@ -55,3 +56,15 @@ If the user declines, run:
 ```bash
 loopctl drafts reject <DRAFT_ID> --reason "..." --json
 ```
+
+## 4. Error Handling (`error_code` Reference)
+On any `"ok": false` response, stop immediately (after at most 1 sync for `NO_ROSTER_DATA`) and respond using this mapping:
+
+| `error_code` | User-Facing Response |
+| :--- | :--- |
+| `AUTH_REQUIRED` | Session expired or not signed in. Ask the user to run `loopctl auth login` in the headed Chrome window. |
+| `SCRAPE_EMPTY` | Portal loaded but returned no data (selectors or page layout may have changed). Report the `hint` and ask the user to run `loopctl inspect`. |
+| `NO_ROSTER_DATA` | No roster data in local store. Run `loopctl sync --scope roster --json` **once**; if it still returns `NO_ROSTER_DATA`, stop and report it. |
+| `TRANSPORT_TIMEOUT` | Portal request timed out. Report the `hint` and ask the user to check connectivity or retry later. |
+| `TRANSPORT_ERROR` | Browser/transport failure. Report the `message` and `hint` to the user without retrying. |
+| `INTERNAL_ERROR` | Unexpected `loopctl` error. Report the `message` and `hint` to the user and stop. |

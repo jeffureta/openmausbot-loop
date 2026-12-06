@@ -101,7 +101,7 @@ All commands support `--json`, returning `{"ok": true, "data": ...}` on success 
 | :--- | :--- |
 | **Auth** | `loopctl auth login [--timeout SECONDS] [--channel CHROME_OR_MSEDGE] \| status \| logout` |
 | **Sync** | `loopctl sync [--scope all\|roster\|leave\|requests\|bank\|swaps\|notices]` |
-| **Roster** | `loopctl roster list [--from YYYY-MM-DD --to YYYY-MM-DD] \| show <id> \| diff \| export --format ics [--out file.ics]` |
+| **Roster** | `loopctl roster next \| list [--from YYYY-MM-DD --to YYYY-MM-DD] \| show <id> \| diff \| export --format ics [--out file.ics]` |
 | **Leave** | `loopctl leave balance \| list \| draft-request --start YYYY-MM-DD --end YYYY-MM-DD [--notes ...] \| draft-cancel <leave_id>` |
 | **Requests** | `loopctl requests list \| draft-shift --date YYYY-MM-DD --preference ... [--notes ...] \| draft-unavailability --start YYYY-MM-DD --end YYYY-MM-DD [--notes ...]` |
 | **Bank** | `loopctl bank list [--from YYYY-MM-DD --to YYYY-MM-DD] \| draft-book <bank_shift_id>` |
@@ -118,6 +118,18 @@ All commands support `--json`, returning `{"ok": true, "data": ...}` on success 
 - **Google "This browser or app may not be secure"**: Ensure you are running `loopctl auth login` (which launches native Google Chrome) rather than an automated Chromium window.
 - **Custom Chrome location (`LOOP_CHROME_PATH`)**: If Google Chrome is installed in a non-standard location, set `LOOP_CHROME_PATH=/path/to/chrome` (or `"chrome_path"` in `config.json`).
 - **macOS "Chrome Safe Storage" Keychain prompt**: When `loopctl` verifies or syncs headlessly after login, macOS may prompt for Keychain access to `Chrome Safe Storage`. Click **Allow** (or **Always Allow**) so headless Chrome can decrypt the saved session cookies.
+- **Command timeout (`LOOP_COMMAND_TIMEOUT`)**: Set `LOOP_COMMAND_TIMEOUT` (in seconds) to override the default per-command transport timeout when portal pages are slow to respond.
+
+### Structured Error Codes (`--json`)
+
+When a command fails with `--json`, `loopctl` returns `"ok": false` with one of the following `error_code` values plus `message` and `hint`:
+
+- `AUTH_REQUIRED`: No valid session; run `loopctl auth login`.
+- `SCRAPE_EMPTY`: Portal page loaded but extracted no records (check selectors or run `loopctl inspect`).
+- `NO_ROSTER_DATA`: Local store has no roster data; run `loopctl sync --scope roster --json`.
+- `TRANSPORT_TIMEOUT`: Portal or browser operation exceeded `LOOP_COMMAND_TIMEOUT`.
+- `TRANSPORT_ERROR`: Browser/network transport error.
+- `INTERNAL_ERROR`: Unexpected internal failure.
 
 ## Privacy & Safety Guarantees
 
