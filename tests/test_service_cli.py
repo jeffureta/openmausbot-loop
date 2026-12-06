@@ -126,6 +126,19 @@ class TestLoopCLI(unittest.TestCase):
             self.assertTrue(res["ok"])
             self.assertTrue(res["data"]["authenticated"])
 
+            code, res = self._run_cli(
+                ["auth", "login", "--timeout", "120", "--channel", "chrome", "--json"],
+                data_dir,
+            )
+            self.assertEqual(code, 0)
+            self.assertTrue(res["ok"])
+            self.assertTrue(res["data"]["authenticated"])
+
+            code, res = self._run_cli(["auth", "logout", "--json"], data_dir)
+            self.assertEqual(code, 0)
+            self.assertTrue(res["ok"])
+            self.assertFalse(res["data"]["authenticated"])
+
             code, res = self._run_cli(["sync", "--scope", "all", "--json"], data_dir)
             self.assertEqual(code, 0)
             self.assertTrue(res["ok"])

@@ -13,6 +13,7 @@ from loopctl.models import ConfigRequiredError
 DEFAULT_BASE_URL = "https://web.loop.allocate-cloud.co.uk"
 DEFAULT_DATA_DIR = "./data"
 VALID_TRANSPORTS = frozenset({"playwright", "mock"})
+VALID_PORTAL_MODES = frozenset({"loop", "eoh"})
 
 
 @dataclass(frozen=True)
@@ -23,17 +24,30 @@ class LoopConfig:
     profile_dir: Path
     selectors_path: Path | None
     transport_mode: str
+    portal_mode: str = "loop"
+    browser_channel: str | None = None
 
     def page_url(self, path: str) -> str:
-        """Build an EmployeeOnlineHealth tenant URL for a given route path."""
+        """Build a Loop SPA or EmployeeOnlineHealth tenant URL for a given route path."""
+        clean_base = self.base_url.rstrip("/")
+        clean_path = path.lstrip("/")
+        if self.portal_mode == "loop":
+            if clean_base.endswith("/loop"):
+                base_loop = clean_base
+            else:
+                base_loop = f"{clean_base}/loop"
+            if not clean_path or clean_path == "loop":
+                return base_loop
+            if clean_path.startswith("loop/"):
+                clean_path = clean_path[len("loop/") :]
+            return f"{base_loop}/{clean_path}" if clean_path else base_loop
+
         tenant = self.tenant.strip()
         if not tenant:
             raise ConfigRequiredError(
-                "LOOP_TENANT is required to build Allocate Loop page URLs.",
+                "LOOP_TENANT is required to build EmployeeOnlineHealth page URLs.",
                 hint="Set LOOP_TENANT=DEMO_TENANT or configure tenant in <data_dir>/config.json.",
             )
-        clean_base = self.base_url.rstrip("/")
-        clean_path = path.lstrip("/")
         return f"{clean_base}/EmployeeOnlineHealth/{tenant}/{clean_path}"
 
 
@@ -100,6 +114,26 @@ def load_config(env: Mapping[str, str] | None = None) -> LoopConfig:
             hint="Use 'playwright' or 'mock'.",
         )
 
+    default_portal_mode = "eoh" if "employeeonlinehealth" in base_url.lower() else "loop"
+    portal_mode = (
+        source.get("LOOP_PORTAL_MODE", "").strip()
+        or file_cfg.get("portal_mode", "").strip()
+        or file_cfg.get("LOOP_PORTAL_MODE", "").strip()
+        or default_portal_mode
+    ).lower()
+    if portal_mode not in VALID_PORTAL_MODES:
+        raise ConfigRequiredError(
+            f"Unsupported LOOP_PORTAL_MODE '{portal_mode}'.",
+            hint="Use 'loop' or 'eoh'.",
+        )
+
+    raw_browser_channel = (
+        source.get("LOOP_BROWSER_CHANNEL", "").strip()
+        or file_cfg.get("browser_channel", "").strip()
+        or file_cfg.get("LOOP_BROWSER_CHANNEL", "").strip()
+    )
+    browser_channel = raw_browser_channel or None
+
     return LoopConfig(
         base_url=base_url,
         tenant=tenant,
@@ -107,4 +141,6 @@ def load_config(env: Mapping[str, str] | None = None) -> LoopConfig:
         profile_dir=profile_dir,
         selectors_path=selectors_path,
         transport_mode=transport_mode,
+        portal_mode=portal_mode,
+        browser_channel=browser_channel,
     )

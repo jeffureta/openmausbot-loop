@@ -6,7 +6,7 @@ Local-first CLI, SQLite state store, and Strict Draft-First automation engine fo
 
 ```
 loopctl/
-├── config.py              # Environment + data/config.json loader (LOOP_TENANT, paths, transport)
+├── config.py              # Environment + data/config.json loader (LOOP_PORTAL_MODE, LOOP_TENANT, paths, transport)
 ├── models.py              # Domain entities, enums, and LoopError hierarchy
 ├── store.py               # SQLite store (WAL mode, action drafts, append-only audit log)
 ├── guardrails.py          # Strict Draft-First validation, idempotency keys, approval gates
@@ -16,7 +16,7 @@ loopctl/
 ├── cli.py                 # Machine-readable --json CLI entrypoint
 └── transport/
     ├── base.py            # LoopTransport protocol + deterministic MockLoopTransport
-    ├── selectors.py       # Default EmployeeOnlineHealth routes & selectors + local override merge
+    ├── selectors.py       # Default Loop SPA / EmployeeOnlineHealth routes & selectors + local override merge
     ├── redactor.py        # Deterministic PII redaction for `loopctl inspect` snapshots
     └── playwright_driver.py # Lazy-imported Playwright driver with isolated persistent profile
 ```
@@ -50,17 +50,25 @@ pip install -e ".[browser]"
 playwright install chromium
 ```
 
-Set your organisation's tenant slug (found in your portal URL `https://web.loop.allocate-cloud.co.uk/EmployeeOnlineHealth/<TENANT>/...`):
+By default, `loopctl` uses `portal_mode="loop"` (the RLDatix Loop SPA at `https://web.loop.allocate-cloud.co.uk/loop`), where `LOOP_TENANT` is optional:
 
 ```bash
+export LOOP_TRANSPORT=playwright
+```
+
+For legacy EmployeeOnlineHealth portals (`/EmployeeOnlineHealth/EXAMPLE_TENANT/...`), set `LOOP_PORTAL_MODE=eoh` and provide your organisation's `LOOP_TENANT`:
+
+```bash
+export LOOP_PORTAL_MODE=eoh
 export LOOP_TENANT=EXAMPLE_TENANT
 export LOOP_TRANSPORT=playwright
 ```
 
-Or persist it in `./data/config.json` (gitignored):
+Or persist settings in `./data/config.json` (gitignored):
 
 ```json
 {
+  "portal_mode": "loop",
   "tenant": "EXAMPLE_TENANT",
   "transport_mode": "playwright"
 }
@@ -72,9 +80,9 @@ Allocate Loop / EmployeeOnlineHealth portals vary slightly across trusts and ten
 
 1. **Authenticate interactively**:
    ```bash
-   loopctl auth login --json
+   loopctl auth login [--timeout SECONDS] [--channel CHROME_OR_MSEDGE] --json
    ```
-   This launches a headed Chromium window to `EmployeeOnlineHealth/<TENANT>/Roster/AnnualLeave` using an isolated persistent browser profile under `./data/browser-profile`. Sign in manually (including any SSO/2FA), then close or return to the terminal once authenticated.
+   This launches a headed browser window (defaulting to `https://web.loop.allocate-cloud.co.uk/loop` in `loop` mode, or `EmployeeOnlineHealth/EXAMPLE_TENANT/Roster/AnnualLeave` in `eoh` mode) using an isolated persistent browser profile under `./data/browser-profile`. It uses a hybrid wait flow: it waits past SPA hydration and stays open until settled positive auth is detected or the user gracefully closes the window manually. Sign in manually (including any SSO/2FA).
 
 2. **Capture redacted DOM & XHR snapshots**:
    ```bash
@@ -91,7 +99,7 @@ All commands support `--json`, returning `{"ok": true, "data": ...}` on success 
 
 | Group | Commands |
 | :--- | :--- |
-| **Auth** | `loopctl auth login \| status \| logout` |
+| **Auth** | `loopctl auth login [--timeout SECONDS] [--channel CHROME_OR_MSEDGE] \| status \| logout` |
 | **Sync** | `loopctl sync [--scope all\|roster\|leave\|requests\|bank\|swaps\|notices]` |
 | **Roster** | `loopctl roster list [--from YYYY-MM-DD --to YYYY-MM-DD] \| show <id> \| diff \| export --format ics [--out file.ics]` |
 | **Leave** | `loopctl leave balance \| list \| draft-request --start YYYY-MM-DD --end YYYY-MM-DD [--notes ...] \| draft-cancel <leave_id>` |

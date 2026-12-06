@@ -6,6 +6,7 @@ from pathlib import Path
 from loopctl.transport.selectors import (
     DEFAULT_ROUTES,
     DEFAULT_SELECTORS,
+    LOOP_SPA_ROUTES,
     deep_merge,
     load_selectors,
 )
@@ -57,7 +58,7 @@ class TestSelectors(unittest.TestCase):
             )
             loaded = load_selectors(selectors_path=override_file, local_override_path=Path(tmpdir) / "missing.json")
             self.assertEqual(loaded["routes"]["notices"], "Custom/Notices")
-            self.assertEqual(loaded["routes"]["annual_leave"], "Roster/AnnualLeave")
+            self.assertEqual(loaded["routes"]["annual_leave"], "leave")
             self.assertEqual(loaded["selectors"]["auth"]["login_form"], "#custom-login")
             self.assertIn("username_input", loaded["selectors"]["auth"])
 
@@ -65,7 +66,7 @@ class TestSelectors(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             missing = Path(tmpdir) / "nonexistent.json"
             loaded = load_selectors(selectors_path=missing, local_override_path=missing)
-            self.assertEqual(loaded["routes"], DEFAULT_ROUTES)
+            self.assertEqual(loaded["routes"], LOOP_SPA_ROUTES)
             self.assertEqual(loaded["selectors"], DEFAULT_SELECTORS)
 
 
