@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
+import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import Any, Callable, TypeVar
@@ -45,8 +49,58 @@ def _is_login_url(url: str) -> bool:
     return any(marker in lowered for marker in _LOGIN_URL_MARKERS)
 
 
-class _WindowClosedByUser(Exception):
-    """Internal signal when the user closes the headed login browser window."""
+def resolve_chrome_executable(
+    config: LoopConfig,
+    *,
+    platform: str = sys.platform,
+    exists: Callable[[str], bool] = os.path.exists,
+    which: Callable[[str], str | None] = shutil.which,
+) -> str:
+    """Resolve the native Google Chrome executable path for the current platform."""
+    if config.chrome_path is not None:
+        candidate = str(config.chrome_path)
+        if exists(candidate):
+            return candidate
+
+    if platform == "darwin":
+        candidates = (
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            os.path.expanduser("~/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
+        )
+        for candidate in candidates:
+            if exists(candidate):
+                return candidate
+    elif platform.startswith("linux"):
+        for name in ("google-chrome", "google-chrome-stable"):
+            found = which(name)
+            if found:
+                return found
+    elif platform == "win32":
+        program_files = os.environ.get("ProgramFiles", r"C:\Program Files")
+        candidate = os.path.join(program_files, "Google", "Chrome", "Application", "chrome.exe")
+        if exists(candidate):
+            return candidate
+
+    raise TransportError(
+        "Google Chrome executable not found.",
+        hint="Install Google Chrome or set LOOP_CHROME_PATH",
+    )
+
+
+def build_native_chrome_command(
+    executable: str,
+    profile_dir: Path,
+    url: str,
+) -> list[str]:
+    """Build the command to launch native Google Chrome for interactive sign-in."""
+    return [
+        executable,
+        f"--user-data-dir={profile_dir}",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--new-window",
+        url,
+    ]
 
 
 class PlaywrightLoopTransport:
@@ -61,6 +115,7 @@ class PlaywrightLoopTransport:
         )
         self.routes: dict[str, str] = self.selector_config["routes"]
         self.selectors: dict[str, dict[str, Any]] = self.selector_config["selectors"]
+        self._popen: Callable[..., Any] = subprocess.Popen
 
     def _import_sync_playwright(self) -> Callable[[], Any]:
         try:
@@ -88,6 +143,8 @@ class PlaywrightLoopTransport:
         }
         if resolved_channel:
             launch_kwargs["channel"] = resolved_channel
+        if resolved_channel == "chrome" and sys.platform == "darwin":
+            launch_kwargs["ignore_default_args"] = ["--use-mock-keychain"]
         with sync_playwright() as pw:
             context = pw.chromium.launch_persistent_context(**launch_kwargs)
             try:
@@ -172,7 +229,7 @@ class PlaywrightLoopTransport:
                 hint="Run 'loopctl auth login' to refresh your browser session.",
             )
 
-    def check_auth(self) -> dict[str, Any]:
+    def check_auth(self, *, channel: str | None = None) -> dict[str, Any]:
         def _run(_context: Any, page: Any) -> dict[str, Any]:
             target_url = self.config.page_url(self.routes.get("auth_entry", ""))
             page.goto(target_url, wait_until="domcontentloaded")
@@ -184,15 +241,7 @@ class PlaywrightLoopTransport:
                 "mode": "playwright",
             }
 
-        return self._with_context(headless=True, callback=_run)
-
-    @staticmethod
-    def _is_closed_target_error(exc: Exception) -> bool:
-        msg = str(exc).lower()
-        return any(
-            marker in msg
-            for marker in ("target closed", "page closed", "browser has been closed", "context closed")
-        )
+        return self._with_context(headless=True, channel=channel, callback=_run)
 
     def login(
         self,
@@ -200,68 +249,38 @@ class PlaywrightLoopTransport:
         timeout_seconds: int = 300,
         channel: str | None = None,
     ) -> dict[str, Any]:
+        self.config.profile_dir.mkdir(parents=True, exist_ok=True)
+        if os.path.lexists(self.config.profile_dir / "SingletonLock"):
+            raise TransportError(
+                "loopctl's Chrome profile is already open",
+                hint="Quit that Chrome window (Cmd+Q) and retry.",
+            )
+
+        executable = resolve_chrome_executable(self.config)
         target_url = self.config.page_url(self.routes.get("auth_entry", ""))
+        cmd = build_native_chrome_command(executable, self.config.profile_dir, target_url)
+        print("Sign in to Loop in the Chrome window, then quit Chrome with Cmd+Q", file=sys.stderr)
 
-        def _run(context: Any, page: Any) -> dict[str, Any]:
-            page.goto(target_url, wait_until="domcontentloaded")
-            deadline = time.monotonic() + max(1, timeout_seconds)
-            consecutive_auth = 0
-            while time.monotonic() < deadline:
-                if not getattr(context, "pages", []):
-                    raise _WindowClosedByUser()
-                active_page = context.pages[0]
-                state = self._assess_auth_state(active_page)
-                if state == "authenticated":
-                    consecutive_auth += 1
-                    if consecutive_auth >= 2:
-                        return {
-                            "authenticated": True,
-                            "tenant": self.config.tenant,
-                            "portal_mode": self.config.portal_mode,
-                            "mode": "playwright",
-                        }
-                else:
-                    consecutive_auth = 0
-                time.sleep(0.5)
-            raise AuthRequiredError(
-                "Login did not complete before timeout.",
-                hint="Run 'loopctl auth login' and complete sign-in in the browser window.",
-            )
-
+        proc = self._popen(cmd)
         try:
-            return self._with_context(headless=False, channel=channel, callback=_run)
-        except AuthRequiredError:
-            raise
-        except _WindowClosedByUser:
-            verified = self.check_auth()
-            if verified.get("authenticated"):
-                return {
-                    "authenticated": True,
-                    "tenant": self.config.tenant,
-                    "portal_mode": self.config.portal_mode,
-                    "mode": "playwright",
-                    "closed_by_user": True,
-                }
-            raise AuthRequiredError(
-                "Browser window was closed before login completed.",
-                hint="Run 'loopctl auth login' and finish signing in before closing the window.",
-            )
-        except Exception as exc:
-            if self._is_closed_target_error(exc):
-                verified = self.check_auth()
-                if verified.get("authenticated"):
-                    return {
-                        "authenticated": True,
-                        "tenant": self.config.tenant,
-                        "portal_mode": self.config.portal_mode,
-                        "mode": "playwright",
-                        "closed_by_user": True,
-                    }
-                raise AuthRequiredError(
-                    "Browser window was closed before login completed.",
-                    hint="Run 'loopctl auth login' and finish signing in before closing the window.",
-                ) from exc
-            raise TransportError(f"Playwright login failed: {exc}") from exc
+            proc.wait(timeout=timeout_seconds)
+        except subprocess.TimeoutExpired:
+            proc.terminate()
+            proc.wait(timeout=10)
+
+        verified = self.check_auth(channel=channel)
+        if verified.get("authenticated"):
+            return {
+                "authenticated": True,
+                "tenant": self.config.tenant,
+                "portal_mode": self.config.portal_mode,
+                "mode": "playwright",
+                "login_mode": "native",
+            }
+        raise AuthRequiredError(
+            "Loop session not found after Chrome closed.",
+            hint="Run 'loopctl auth login', finish signing in, then quit Chrome with Cmd+Q.",
+        )
 
     def logout(self) -> dict[str, Any]:
         def _run(context: Any, page: Any) -> dict[str, Any]:

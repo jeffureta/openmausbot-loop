@@ -1,4 +1,5 @@
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -14,7 +15,11 @@ from loopctl.models import (
     TransportError,
 )
 from loopctl.transport.base import LoopTransport, MockLoopTransport
-from loopctl.transport.playwright_driver import PlaywrightLoopTransport
+from loopctl.transport.playwright_driver import (
+    PlaywrightLoopTransport,
+    build_native_chrome_command,
+    resolve_chrome_executable,
+)
 
 
 def _make_config(tmpdir: str, *, transport_mode: str = "mock", tenant: str = "DEMO_TENANT") -> LoopConfig:
@@ -132,19 +137,164 @@ class TestPlaywrightLoopTransport(unittest.TestCase):
                 with self.assertRaises(TransportError):
                     driver.check_auth()
 
-    def test_login_uses_headed_context_and_closes_in_finally(self) -> None:
+    def test_resolve_chrome_executable_config_wins(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg = _make_config(tmpdir, transport_mode="playwright")
+            cfg_with_path = LoopConfig(
+                base_url=cfg.base_url,
+                tenant=cfg.tenant,
+                data_dir=cfg.data_dir,
+                profile_dir=cfg.profile_dir,
+                selectors_path=cfg.selectors_path,
+                transport_mode=cfg.transport_mode,
+                chrome_path=Path("/custom/chrome"),
+            )
+            exe = resolve_chrome_executable(
+                cfg_with_path,
+                platform="darwin",
+                exists=lambda p: p == "/custom/chrome",
+                which=lambda _n: None,
+            )
+            self.assertEqual(exe, "/custom/chrome")
+
+    def test_resolve_chrome_executable_darwin_default(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg = _make_config(tmpdir, transport_mode="playwright")
+            expected = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+            exe = resolve_chrome_executable(
+                cfg,
+                platform="darwin",
+                exists=lambda p: p == expected,
+                which=lambda _n: None,
+            )
+            self.assertEqual(exe, expected)
+
+    def test_resolve_chrome_executable_linux_which(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg = _make_config(tmpdir, transport_mode="playwright")
+            exe = resolve_chrome_executable(
+                cfg,
+                platform="linux",
+                exists=lambda _p: False,
+                which=lambda name: "/usr/bin/google-chrome-stable" if name == "google-chrome-stable" else None,
+            )
+            self.assertEqual(exe, "/usr/bin/google-chrome-stable")
+
+    def test_resolve_chrome_executable_missing_raises_transport_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg = _make_config(tmpdir, transport_mode="playwright")
+            with self.assertRaises(TransportError) as ctx:
+                resolve_chrome_executable(
+                    cfg,
+                    platform="linux",
+                    exists=lambda _p: False,
+                    which=lambda _n: None,
+                )
+            self.assertIn("LOOP_CHROME_PATH", ctx.exception.hint)
+
+    def test_build_native_chrome_command_flags(self) -> None:
+        cmd = build_native_chrome_command(
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            Path("/tmp/chrome-profile"),
+            "https://web.loop.allocate-cloud.co.uk/loop",
+        )
+        self.assertEqual(cmd[0], "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+        self.assertIn("--user-data-dir=/tmp/chrome-profile", cmd)
+        self.assertIn("--no-first-run", cmd)
+        self.assertIn("--no-default-browser-check", cmd)
+        self.assertIn("--new-window", cmd)
+        self.assertEqual(cmd[-1], "https://web.loop.allocate-cloud.co.uk/loop")
+        joined = " ".join(cmd)
+        self.assertNotIn("--remote-debugging", joined)
+        self.assertNotIn("--enable-automation", joined)
+
+    def test_login_native_chrome_success(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg = _make_config(tmpdir, transport_mode="playwright")
+            driver = PlaywrightLoopTransport(cfg)
+            mock_proc = MagicMock()
+            mock_popen = MagicMock(return_value=mock_proc)
+            driver._popen = mock_popen
+
+            with patch("loopctl.transport.playwright_driver.resolve_chrome_executable", return_value="/usr/bin/chrome"), \
+                 patch.object(driver, "check_auth", return_value={"authenticated": True, "tenant": cfg.tenant}) as mock_check, \
+                 patch.object(driver, "_import_sync_playwright") as mock_pw:
+                res = driver.login(timeout_seconds=10, channel="chrome")
+
+            self.assertTrue(res["authenticated"])
+            self.assertEqual(res["login_mode"], "native")
+            self.assertEqual(res["portal_mode"], cfg.portal_mode)
+            mock_popen.assert_called_once()
+            mock_proc.wait.assert_called_once_with(timeout=10)
+            mock_check.assert_called_once_with(channel="chrome")
+            mock_pw.assert_not_called()
+
+    def test_login_native_chrome_not_authenticated_raises(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg = _make_config(tmpdir, transport_mode="playwright")
+            driver = PlaywrightLoopTransport(cfg)
+            mock_proc = MagicMock()
+            driver._popen = MagicMock(return_value=mock_proc)
+
+            with patch("loopctl.transport.playwright_driver.resolve_chrome_executable", return_value="/usr/bin/chrome"), \
+                 patch.object(driver, "check_auth", return_value={"authenticated": False, "tenant": cfg.tenant}):
+                with self.assertRaises(AuthRequiredError):
+                    driver.login(timeout_seconds=10)
+
+    def test_login_native_chrome_timeout_terminates_then_verifies(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg = _make_config(tmpdir, transport_mode="playwright")
+            driver = PlaywrightLoopTransport(cfg)
+            mock_proc = MagicMock()
+            mock_proc.wait.side_effect = [subprocess.TimeoutExpired(cmd="chrome", timeout=1), None]
+            driver._popen = MagicMock(return_value=mock_proc)
+
+            with patch("loopctl.transport.playwright_driver.resolve_chrome_executable", return_value="/usr/bin/chrome"), \
+                 patch.object(driver, "check_auth", return_value={"authenticated": True, "tenant": cfg.tenant}):
+                res = driver.login(timeout_seconds=1)
+
+            self.assertTrue(res["authenticated"])
+            mock_proc.terminate.assert_called_once()
+            self.assertEqual(mock_proc.wait.call_count, 2)
+
+    def test_login_native_chrome_singleton_lock_raises_transport_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg = _make_config(tmpdir, transport_mode="playwright")
+            cfg.profile_dir.mkdir(parents=True, exist_ok=True)
+            (cfg.profile_dir / "SingletonLock").symlink_to("127.0.0.1-1234")
+            driver = PlaywrightLoopTransport(cfg)
+
+            with self.assertRaises(TransportError) as ctx:
+                driver.login(timeout_seconds=10)
+            self.assertIn("already open", str(ctx.exception))
+
+    def test_with_context_drops_mock_keychain_on_darwin_chrome(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             cfg = _make_config(tmpdir, transport_mode="playwright")
             driver = PlaywrightLoopTransport(cfg)
 
             mock_page = MagicMock()
-            mock_page.url = cfg.page_url("roster")
-            mock_page.evaluate.return_value = {
-                "hasLoginForm": False,
-                "hasLoggedInMarker": True,
-                "bodyLen": 120,
-                "hasLoopStorage": True,
-            }
+            mock_context = MagicMock()
+            mock_context.pages = [mock_page]
+            mock_pw = MagicMock()
+            mock_pw.chromium.launch_persistent_context.return_value = mock_context
+            mock_cm = MagicMock()
+            mock_cm.__enter__.return_value = mock_pw
+            mock_cm.__exit__.return_value = False
+
+            with patch.object(driver, "_import_sync_playwright", return_value=lambda: mock_cm), \
+                 patch("loopctl.transport.playwright_driver.sys.platform", "darwin"):
+                driver._with_context(headless=True, channel="chrome", callback=lambda _c, _p: "ok")
+
+            _, kwargs = mock_pw.chromium.launch_persistent_context.call_args
+            self.assertEqual(kwargs.get("ignore_default_args"), ["--use-mock-keychain"])
+
+    def test_with_context_no_stealth_or_evasion_flags(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg = _make_config(tmpdir, transport_mode="playwright")
+            driver = PlaywrightLoopTransport(cfg)
+
+            mock_page = MagicMock()
             mock_context = MagicMock()
             mock_context.pages = [mock_page]
             mock_pw = MagicMock()
@@ -154,19 +304,12 @@ class TestPlaywrightLoopTransport(unittest.TestCase):
             mock_cm.__exit__.return_value = False
 
             with patch.object(driver, "_import_sync_playwright", return_value=lambda: mock_cm):
-                res = driver.login(timeout_seconds=5, channel="chrome")
+                driver._with_context(headless=True, channel="chrome", callback=lambda _c, _p: "ok")
 
-            self.assertTrue(res["authenticated"])
-            self.assertEqual(res["portal_mode"], cfg.portal_mode)
-            mock_pw.chromium.launch_persistent_context.assert_called_once()
             _, kwargs = mock_pw.chromium.launch_persistent_context.call_args
-            self.assertFalse(kwargs["headless"])
-            self.assertEqual(kwargs["channel"], "chrome")
-            mock_page.goto.assert_called_once_with(
-                cfg.page_url(driver.routes.get("auth_entry", "")),
-                wait_until="domcontentloaded",
-            )
-            mock_context.close.assert_called_once()
+            serialized = json.dumps(kwargs, default=str)
+            self.assertNotIn("AutomationControlled", serialized)
+            self.assertNotIn("--enable-automation", kwargs.get("ignore_default_args", []))
 
     def test_empty_page_does_not_falsely_pass_check_auth_or_login(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -193,7 +336,7 @@ class TestPlaywrightLoopTransport(unittest.TestCase):
                 res = driver.check_auth()
             self.assertFalse(res["authenticated"])
 
-    def test_spa_hydration_race_resolves_after_sso_redirect(self) -> None:
+    def test_check_auth_spa_hydration_resolves_after_sso_redirect(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             cfg = _make_config(tmpdir, transport_mode="playwright")
             driver = PlaywrightLoopTransport(cfg)
@@ -201,20 +344,21 @@ class TestPlaywrightLoopTransport(unittest.TestCase):
             mock_page = MagicMock()
             urls = [
                 cfg.page_url(""),
-                cfg.page_url("login"),
-                "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
                 cfg.page_url("roster"),
                 cfg.page_url("roster"),
             ]
             evals = [
                 {"hasLoginForm": False, "hasLoggedInMarker": False, "bodyLen": 0, "hasLoopStorage": False},
-                {"hasLoginForm": True, "hasLoggedInMarker": False, "bodyLen": 50, "hasLoopStorage": False},
                 {"hasLoginForm": False, "hasLoggedInMarker": True, "bodyLen": 200, "hasLoopStorage": True},
                 {"hasLoginForm": False, "hasLoggedInMarker": True, "bodyLen": 200, "hasLoopStorage": True},
             ]
             url_iter = iter(urls)
             type(mock_page).url = property(lambda _self: next(url_iter, cfg.page_url("roster")))
-            mock_page.evaluate.side_effect = evals
+            eval_iter = iter(evals)
+            mock_page.evaluate.side_effect = lambda *_args, **_kwargs: next(
+                eval_iter,
+                {"hasLoginForm": False, "hasLoggedInMarker": True, "bodyLen": 200, "hasLoopStorage": True},
+            )
 
             mock_context = MagicMock()
             mock_context.pages = [mock_page]
@@ -226,54 +370,8 @@ class TestPlaywrightLoopTransport(unittest.TestCase):
 
             with patch.object(driver, "_import_sync_playwright", return_value=lambda: mock_cm), \
                  patch("loopctl.transport.playwright_driver.time.sleep"):
-                res = driver.login(timeout_seconds=10)
+                res = driver.check_auth()
             self.assertTrue(res["authenticated"])
-
-    def test_manual_window_close_fallback_success_and_failure(self) -> None:
-        with tempfile.TemporaryDirectory() as tmpdir:
-            cfg = _make_config(tmpdir, transport_mode="playwright")
-            driver = PlaywrightLoopTransport(cfg)
-
-            mock_page = MagicMock()
-            mock_page.url = cfg.page_url("login")
-            mock_context = MagicMock()
-            mock_context.pages = []  # Simulates user closing all pages/window
-            mock_pw = MagicMock()
-            mock_pw.chromium.launch_persistent_context.return_value = mock_context
-            mock_cm = MagicMock()
-            mock_cm.__enter__.return_value = mock_pw
-            mock_cm.__exit__.return_value = False
-
-            with patch.object(driver, "_import_sync_playwright", return_value=lambda: mock_cm):
-                with patch.object(driver, "check_auth", return_value={"authenticated": True, "tenant": cfg.tenant}):
-                    res = driver.login(timeout_seconds=5)
-                    self.assertTrue(res["authenticated"])
-                    self.assertTrue(res.get("closed_by_user"))
-
-                with patch.object(driver, "check_auth", return_value={"authenticated": False, "tenant": cfg.tenant}):
-                    with self.assertRaises(AuthRequiredError):
-                        driver.login(timeout_seconds=5)
-
-    def test_login_timeout_raises_auth_required(self) -> None:
-        with tempfile.TemporaryDirectory() as tmpdir:
-            cfg = _make_config(tmpdir, transport_mode="playwright")
-            driver = PlaywrightLoopTransport(cfg)
-
-            mock_page = MagicMock()
-            mock_page.url = cfg.page_url("login")
-            mock_context = MagicMock()
-            mock_context.pages = [mock_page]
-            mock_pw = MagicMock()
-            mock_pw.chromium.launch_persistent_context.return_value = mock_context
-            mock_cm = MagicMock()
-            mock_cm.__enter__.return_value = mock_pw
-            mock_cm.__exit__.return_value = False
-
-            with patch.object(driver, "_import_sync_playwright", return_value=lambda: mock_cm), \
-                 patch("loopctl.transport.playwright_driver.time.monotonic", side_effect=[0.0, 0.1, 2.0]), \
-                 patch("loopctl.transport.playwright_driver.time.sleep"):
-                with self.assertRaises(AuthRequiredError):
-                    driver.login(timeout_seconds=1)
 
     def test_login_redirect_raises_auth_required_and_closes_context(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
