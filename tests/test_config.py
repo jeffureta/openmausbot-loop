@@ -70,11 +70,12 @@ class TestModelsAndConfig(unittest.TestCase):
             self.assertEqual(cfg.base_url, "https://web.loop.allocate-cloud.co.uk")
             self.assertEqual(cfg.tenant, "")
             self.assertEqual(cfg.data_dir, Path(tmp))
-            self.assertEqual(cfg.profile_dir, Path(tmp) / "browser-profile")
+            self.assertEqual(cfg.profile_dir, Path(tmp) / "chrome-profile")
             self.assertIsNone(cfg.selectors_path)
             self.assertEqual(cfg.transport_mode, "playwright")
             self.assertEqual(cfg.portal_mode, "loop")
-            self.assertIsNone(cfg.browser_channel)
+            self.assertEqual(cfg.browser_channel, "chrome")
+            self.assertIsNone(cfg.chrome_path)
 
     def test_load_config_from_json_and_env_override(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -98,7 +99,7 @@ class TestModelsAndConfig(unittest.TestCase):
             self.assertEqual(cfg.tenant, "DEMO_TENANT")
             self.assertEqual(cfg.transport_mode, "mock")
             self.assertEqual(cfg.base_url, "https://example.invalid")
-            self.assertEqual(cfg.profile_dir, data_dir / "browser-profile")
+            self.assertEqual(cfg.profile_dir, data_dir / "chrome-profile")
 
     def test_load_config_rejects_invalid_transport(self) -> None:
         with self.assertRaises(ConfigRequiredError):
@@ -127,7 +128,7 @@ class TestModelsAndConfig(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             cfg_default = load_config(env={"LOOP_DATA_DIR": tmp})
             self.assertEqual(cfg_default.portal_mode, "loop")
-            self.assertIsNone(cfg_default.browser_channel)
+            self.assertEqual(cfg_default.browser_channel, "chrome")
 
             cfg_inferred = load_config(
                 env={
@@ -153,10 +154,28 @@ class TestModelsAndConfig(unittest.TestCase):
                     "LOOP_BROWSER_CHANNEL": "   ",
                 }
             )
-            self.assertIsNone(cfg_empty_channel.browser_channel)
+            self.assertEqual(cfg_empty_channel.browser_channel, "chrome")
 
             with self.assertRaises(ConfigRequiredError):
                 load_config(env={"LOOP_DATA_DIR": tmp, "LOOP_PORTAL_MODE": "unknown"})
+
+    def test_chrome_path_config(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            (data_dir / "config.json").write_text(
+                json.dumps({"chrome_path": "/custom/from/json/chrome"}),
+                encoding="utf-8",
+            )
+            cfg_json = load_config(env={"LOOP_DATA_DIR": str(data_dir)})
+            self.assertEqual(cfg_json.chrome_path, Path("/custom/from/json/chrome"))
+
+            cfg_env = load_config(
+                env={
+                    "LOOP_DATA_DIR": str(data_dir),
+                    "LOOP_CHROME_PATH": "/custom/from/env/chrome",
+                }
+            )
+            self.assertEqual(cfg_env.chrome_path, Path("/custom/from/env/chrome"))
 
     def test_page_url_loop_mode(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
