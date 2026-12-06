@@ -30,7 +30,18 @@ def _build_parser() -> argparse.ArgumentParser:
     # auth
     auth_p = sub.add_parser("auth", parents=[json_parent], help="Manage Loop authentication.")
     auth_sub = auth_p.add_subparsers(dest="auth_cmd", required=True)
-    auth_sub.add_parser("login", parents=[json_parent], help="Interactive login.")
+    auth_login_p = auth_sub.add_parser("login", parents=[json_parent], help="Interactive login.")
+    auth_login_p.add_argument(
+        "--timeout",
+        type=int,
+        default=300,
+        help="Login timeout in seconds (default: 300).",
+    )
+    auth_login_p.add_argument(
+        "--channel",
+        default=None,
+        help="Optional Playwright browser channel (e.g. chrome, msedge).",
+    )
     auth_sub.add_parser("status", parents=[json_parent], help="Check auth status.")
     auth_sub.add_parser("logout", parents=[json_parent], help="Clear auth session.")
 
@@ -147,7 +158,7 @@ def _dispatch(args: argparse.Namespace, svc: LoopService) -> Any:
     cmd = args.command
     if cmd == "auth":
         if args.auth_cmd == "login":
-            return svc.auth_login()
+            return svc.auth_login(timeout_seconds=args.timeout, channel=args.channel)
         if args.auth_cmd == "status":
             return svc.auth_status()
         if args.auth_cmd == "logout":

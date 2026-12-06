@@ -59,9 +59,15 @@ class LoopService:
     def auth_status(self) -> dict[str, Any]:
         return self.transport.check_auth()
 
-    def auth_login(self) -> dict[str, Any]:
-        result = self.transport.login()
-        self.store.record_audit("AUTH_LOGIN", "user", {"tenant": self.config.tenant})
+    def auth_login(
+        self, *, timeout_seconds: int = 300, channel: str | None = None
+    ) -> dict[str, Any]:
+        result = self.transport.login(timeout_seconds=timeout_seconds, channel=channel)
+        self.store.record_audit(
+            "AUTH_LOGIN",
+            "user",
+            {"tenant": self.config.tenant, "portal_mode": self.config.portal_mode},
+        )
         return result
 
     def auth_logout(self) -> dict[str, Any]:

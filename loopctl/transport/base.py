@@ -31,7 +31,9 @@ class LoopTransport(Protocol):
 
     def check_auth(self) -> dict[str, Any]: ...
 
-    def login(self) -> dict[str, Any]: ...
+    def login(
+        self, *, timeout_seconds: int = 300, channel: str | None = None
+    ) -> dict[str, Any]: ...
 
     def logout(self) -> dict[str, Any]: ...
 
@@ -224,7 +226,9 @@ class MockLoopTransport:
             "mode": "mock",
         }
 
-    def login(self) -> dict[str, Any]:
+    def login(
+        self, *, timeout_seconds: int = 300, channel: str | None = None
+    ) -> dict[str, Any]:
         self.simulate_auth_expired = False
         return {
             "authenticated": True,
@@ -403,9 +407,14 @@ class MockLoopTransport:
 
         for page_key in target_pages:
             route = DEFAULT_ROUTES.get(page_key, page_key)
+            page_url = (
+                self.config.page_url(route)
+                if self.config is not None
+                else f"https://web.loop.allocate-cloud.co.uk/EmployeeOnlineHealth/{self.tenant}/{route}"
+            )
             raw_snapshot = {
                 "page": page_key,
-                "url": f"https://web.loop.allocate-cloud.co.uk/EmployeeOnlineHealth/{self.tenant}/{route}",
+                "url": page_url,
                 "title": f"Loop - {page_key}",
                 "xhr": [f"/EmployeeOnlineHealth/{self.tenant}/api/{page_key}"],
                 "dom_items": [

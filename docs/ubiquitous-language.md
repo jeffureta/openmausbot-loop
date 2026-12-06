@@ -6,7 +6,8 @@ Canonical domain dictionary for **loopctl** (Allocate Loop / EmployeeOnlineHealt
 
 | Term | Definition |
 | :--- | :--- |
-| **Tenant** | The healthcare organisation slug in the Allocate Loop / EmployeeOnlineHealth URL (`EmployeeOnlineHealth/<TENANT>/...`). Configured via `LOOP_TENANT` or `data/config.json`. Never hardcoded in source control; docs and tests use `EXAMPLE_TENANT` or `DEMO_TENANT`. |
+| **Portal Mode** | Selects the target portal architecture: `loop` (default, RLDatix Loop SPA at `https://web.loop.allocate-cloud.co.uk/loop`, where `LOOP_TENANT` is optional) or `eoh` (legacy `LOOP_PORTAL_MODE=eoh` at `/EmployeeOnlineHealth/EXAMPLE_TENANT/...`, where `LOOP_TENANT` is required). |
+| **Tenant** | The healthcare organisation slug in legacy EmployeeOnlineHealth URLs (`EmployeeOnlineHealth/EXAMPLE_TENANT/...`). Optional in default `portal_mode="loop"`; required when `LOOP_PORTAL_MODE=eoh`. Configured via `LOOP_TENANT` or `data/config.json`. Never hardcoded in source control; docs and tests use `EXAMPLE_TENANT` or `DEMO_TENANT`. |
 | **Shift** | A rostered duty on the user's schedule (e.g. Early, Late, Night, Long Day) with start/end timestamps, ward/location, role, and shift identifier. |
 | **RosterDiff** | A computed comparison between previously synced `Shift` records and newly synced `Shift` records, classified by `DiffKind` (`ADDED`, `REMOVED`, `MODIFIED`). |
 | **LeaveBalance** | Annual leave entitlement summary (total allowance, booked, pending, remaining hours/days) for a leave year. |
@@ -32,6 +33,6 @@ Canonical domain dictionary for **loopctl** (Allocate Loop / EmployeeOnlineHealt
 | Code | Meaning |
 | :--- | :--- |
 | `AUTH_REQUIRED` | Browser session is missing or expired; user must run `loopctl auth login`. |
-| `CONFIG_REQUIRED` | Required configuration (such as `LOOP_TENANT`) is missing. |
+| `CONFIG_REQUIRED` | Required configuration (such as `LOOP_TENANT` when `LOOP_PORTAL_MODE=eoh`) is missing. |
 | `GUARDRAIL_VIOLATION` | Draft validation or execution guardrail failed (e.g. duplicate pending draft, invalid dates, or executing an unapproved draft). |
 | `TRANSPORT_ERROR` | Portal navigation, selector lookup, or network transport failed. |

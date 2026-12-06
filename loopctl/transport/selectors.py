@@ -16,13 +16,35 @@ DEFAULT_ROUTES: dict[str, str] = {
     "notices": "Home/Notices",
 }
 
+EOH_ROUTES: dict[str, str] = {
+    **DEFAULT_ROUTES,
+    "auth_entry": "Roster/AnnualLeave",
+}
+
+LOOP_SPA_ROUTES: dict[str, str] = {
+    "auth_entry": "",
+    "roster": "roster",
+    "annual_leave": "leave",
+    "requests": "requests",
+    "bank": "bank",
+    "swaps": "swaps",
+    "notices": "newsfeed",
+}
+
 DEFAULT_SELECTORS: dict[str, dict[str, Any]] = {
     "auth": {
-        "login_form": "form#loginForm, form[action*='Login'], form[action*='Account']",
+        "login_form": (
+            "form#loginForm, form[action*='Login'], form[action*='Account'], "
+            "input[type='password'], input[name='username'], input[autocomplete='username']"
+        ),
         "username_input": "input[name='Username'], input[name='UserName'], input[type='email'], input#Username",
         "password_input": "input[name='Password'], input[type='password'], input#Password",
         "submit_button": "button[type='submit'], input[type='submit']",
-        "logged_in_marker": "[data-testid='user-menu'], .user-profile, nav[aria-label*='Main'], a[href*='LogOff'], a[href*='Logout']",
+        "logged_in_marker": (
+            "[data-testid='user-menu'], [data-testid*='logout'], [data-testid*='avatar'], "
+            ".user-profile, button[aria-label*='Sign out'], button[aria-label*='Log out'], "
+            "a[href*='/loop/roster'], a[href*='LogOff'], a[href*='Logout']"
+        ),
         "logout_link": "a[href*='LogOff'], a[href*='Logout'], button[aria-label*='Sign out']",
     },
     "roster": {
@@ -114,10 +136,18 @@ def _read_json_if_exists(path: Path | str | None) -> dict[str, Any] | None:
 def load_selectors(
     selectors_path: Path | str | None = None,
     local_override_path: Path | str | None = Path("selectors.local.json"),
+    *,
+    portal_mode: str = "loop",
+    data_dir: Path | str | None = None,
 ) -> dict[str, Any]:
     """Load default routes/selectors and deep-merge any local override files."""
-    merged = copy.deepcopy(DEFAULT_SELECTOR_CONFIG)
-    for candidate in (local_override_path, selectors_path):
+    routes = LOOP_SPA_ROUTES if portal_mode == "loop" else EOH_ROUTES
+    merged: dict[str, Any] = {
+        "routes": copy.deepcopy(routes),
+        "selectors": copy.deepcopy(DEFAULT_SELECTORS),
+    }
+    data_dir_override = Path(data_dir) / "selectors.local.json" if data_dir is not None else None
+    for candidate in (local_override_path, data_dir_override, selectors_path):
         override = _read_json_if_exists(candidate)
         if override:
             merged = deep_merge(merged, override)

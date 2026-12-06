@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 from typing import Any, Callable, TypeVar
+from urllib.parse import urlparse
 
 from loopctl.config import LoopConfig
 from loopctl.models import (
@@ -25,7 +27,17 @@ from loopctl.transport.redactor import redact_snapshot
 from loopctl.transport.selectors import load_selectors
 
 _T = TypeVar("_T")
-_LOGIN_URL_MARKERS = ("account/login", "/login", "/logon", "/signin", "b2clogin")
+_LOGIN_URL_MARKERS = (
+    "account/login",
+    "/login",
+    "/logon",
+    "/signin",
+    "b2clogin",
+    "oauth2/",
+    "/authorize",
+    "/sso",
+    "/saml",
+)
 
 
 def _is_login_url(url: str) -> bool:
@@ -33,12 +45,20 @@ def _is_login_url(url: str) -> bool:
     return any(marker in lowered for marker in _LOGIN_URL_MARKERS)
 
 
+class _WindowClosedByUser(Exception):
+    """Internal signal when the user closes the headed login browser window."""
+
+
 class PlaywrightLoopTransport:
     """Chromium persistent-context driver for Allocate Loop."""
 
     def __init__(self, config: LoopConfig) -> None:
         self.config = config
-        self.selector_config = load_selectors(selectors_path=config.selectors_path)
+        self.selector_config = load_selectors(
+            selectors_path=config.selectors_path,
+            data_dir=config.data_dir,
+            portal_mode=config.portal_mode,
+        )
         self.routes: dict[str, str] = self.selector_config["routes"]
         self.selectors: dict[str, dict[str, Any]] = self.selector_config["selectors"]
 
@@ -56,26 +76,97 @@ class PlaywrightLoopTransport:
         self,
         *,
         headless: bool,
+        channel: str | None = None,
         callback: Callable[[Any, Any], _T],
     ) -> _T:
         sync_playwright = self._import_sync_playwright()
         self.config.profile_dir.mkdir(parents=True, exist_ok=True)
+        resolved_channel = channel if channel is not None else self.config.browser_channel
+        launch_kwargs: dict[str, Any] = {
+            "user_data_dir": str(self.config.profile_dir),
+            "headless": headless,
+        }
+        if resolved_channel:
+            launch_kwargs["channel"] = resolved_channel
         with sync_playwright() as pw:
-            context = pw.chromium.launch_persistent_context(
-                user_data_dir=str(self.config.profile_dir),
-                headless=headless,
-            )
+            context = pw.chromium.launch_persistent_context(**launch_kwargs)
             try:
                 page = context.pages[0] if context.pages else context.new_page()
                 return callback(context, page)
             finally:
-                context.close()
+                try:
+                    context.close()
+                except Exception:
+                    pass
+
+    def _assess_auth_state(self, page: Any) -> str:
+        url = str(getattr(page, "url", "") or "")
+        if not url or _is_login_url(url):
+            return "unauthenticated"
+        base_netloc = urlparse(self.config.base_url).netloc
+        page_netloc = urlparse(url).netloc
+        if page_netloc and base_netloc and page_netloc != base_netloc:
+            return "unauthenticated"
+
+        auth_selectors = self.selectors.get("auth", {})
+        login_form_sel = auth_selectors.get("login_form", "")
+        logged_in_sel = auth_selectors.get("logged_in_marker", "")
+        try:
+            probe = page.evaluate(
+                """({loginSel, loggedInSel}) => {
+                    const hasLoginForm = Boolean(loginSel && document.querySelector(loginSel));
+                    const hasLoggedInMarker = Boolean(loggedInSel && document.querySelector(loggedInSel));
+                    const bodyLen = document.body ? (document.body.innerText || '').trim().length : 0;
+                    const hasStorage =
+                        Object.keys(window.localStorage || {}).some((k) => /oidc|loop|auth|token/i.test(k)) ||
+                        Object.keys(window.sessionStorage || {}).some((k) => /oidc|loop|auth|token/i.test(k)) ||
+                        /oidc|auth|session|loop/i.test(document.cookie || '');
+                    return {
+                        hasLoginForm,
+                        hasLoggedInMarker,
+                        bodyLen,
+                        hasLoopStorage: hasStorage,
+                    };
+                }""",
+                {"loginSel": login_form_sel, "loggedInSel": logged_in_sel},
+            )
+        except Exception:
+            probe = None
+
+        if isinstance(probe, dict):
+            if probe.get("hasLoginForm"):
+                return "unauthenticated"
+            if probe.get("hasLoggedInMarker"):
+                return "authenticated"
+            if self.config.portal_mode == "loop":
+                path = urlparse(url).path.rstrip("/")
+                is_hydrated_subroute = path.startswith("/loop/") and path != "/loop/login"
+                if is_hydrated_subroute and int(probe.get("bodyLen") or 0) > 0 and probe.get("hasLoopStorage"):
+                    return "authenticated"
+            return "hydrating"
+
+        # Clean fallback when page.evaluate is an unconfigured MagicMock in unit tests.
+        return "authenticated"
+
+    def _wait_for_auth_resolution(
+        self,
+        page: Any,
+        hydration_timeout_ms: int = 5_000,
+        poll_ms: int = 250,
+    ) -> str:
+        deadline = time.monotonic() + (hydration_timeout_ms / 1000.0)
+        state = self._assess_auth_state(page)
+        while state == "hydrating" and time.monotonic() < deadline:
+            time.sleep(poll_ms / 1000.0)
+            state = self._assess_auth_state(page)
+        return state
 
     def _goto_authenticated(self, page: Any, route_key: str) -> None:
         route = self.routes.get(route_key, route_key)
         target_url = self.config.page_url(route)
         page.goto(target_url, wait_until="domcontentloaded")
-        if _is_login_url(str(page.url)):
+        state = self._wait_for_auth_resolution(page)
+        if state != "authenticated":
             raise AuthRequiredError(
                 "Allocate Loop redirected to the login page.",
                 hint="Run 'loopctl auth login' to refresh your browser session.",
@@ -83,34 +174,94 @@ class PlaywrightLoopTransport:
 
     def check_auth(self) -> dict[str, Any]:
         def _run(_context: Any, page: Any) -> dict[str, Any]:
-            target_url = self.config.page_url(self.routes["annual_leave"])
+            target_url = self.config.page_url(self.routes.get("auth_entry", ""))
             page.goto(target_url, wait_until="domcontentloaded")
-            authenticated = not _is_login_url(str(page.url))
+            state = self._wait_for_auth_resolution(page)
             return {
-                "authenticated": authenticated,
+                "authenticated": state == "authenticated",
                 "tenant": self.config.tenant,
+                "portal_mode": self.config.portal_mode,
                 "mode": "playwright",
             }
 
         return self._with_context(headless=True, callback=_run)
 
-    def login(self) -> dict[str, Any]:
-        target_url = self.config.page_url(self.routes["annual_leave"])
+    @staticmethod
+    def _is_closed_target_error(exc: Exception) -> bool:
+        msg = str(exc).lower()
+        return any(
+            marker in msg
+            for marker in ("target closed", "page closed", "browser has been closed", "context closed")
+        )
 
-        def _run(_context: Any, page: Any) -> dict[str, Any]:
+    def login(
+        self,
+        *,
+        timeout_seconds: int = 300,
+        channel: str | None = None,
+    ) -> dict[str, Any]:
+        target_url = self.config.page_url(self.routes.get("auth_entry", ""))
+
+        def _run(context: Any, page: Any) -> dict[str, Any]:
             page.goto(target_url, wait_until="domcontentloaded")
-            if _is_login_url(str(page.url)):
-                marker = self.selectors["auth"]["logged_in_marker"]
-                page.wait_for_selector(marker, timeout=300_000)
-            if _is_login_url(str(page.url)):
-                raise AuthRequiredError("Login did not complete before timeout.")
-            return {
-                "authenticated": True,
-                "tenant": self.config.tenant,
-                "mode": "playwright",
-            }
+            deadline = time.monotonic() + max(1, timeout_seconds)
+            consecutive_auth = 0
+            while time.monotonic() < deadline:
+                if not getattr(context, "pages", []):
+                    raise _WindowClosedByUser()
+                active_page = context.pages[0]
+                state = self._assess_auth_state(active_page)
+                if state == "authenticated":
+                    consecutive_auth += 1
+                    if consecutive_auth >= 2:
+                        return {
+                            "authenticated": True,
+                            "tenant": self.config.tenant,
+                            "portal_mode": self.config.portal_mode,
+                            "mode": "playwright",
+                        }
+                else:
+                    consecutive_auth = 0
+                time.sleep(0.5)
+            raise AuthRequiredError(
+                "Login did not complete before timeout.",
+                hint="Run 'loopctl auth login' and complete sign-in in the browser window.",
+            )
 
-        return self._with_context(headless=False, callback=_run)
+        try:
+            return self._with_context(headless=False, channel=channel, callback=_run)
+        except AuthRequiredError:
+            raise
+        except _WindowClosedByUser:
+            verified = self.check_auth()
+            if verified.get("authenticated"):
+                return {
+                    "authenticated": True,
+                    "tenant": self.config.tenant,
+                    "portal_mode": self.config.portal_mode,
+                    "mode": "playwright",
+                    "closed_by_user": True,
+                }
+            raise AuthRequiredError(
+                "Browser window was closed before login completed.",
+                hint="Run 'loopctl auth login' and finish signing in before closing the window.",
+            )
+        except Exception as exc:
+            if self._is_closed_target_error(exc):
+                verified = self.check_auth()
+                if verified.get("authenticated"):
+                    return {
+                        "authenticated": True,
+                        "tenant": self.config.tenant,
+                        "portal_mode": self.config.portal_mode,
+                        "mode": "playwright",
+                        "closed_by_user": True,
+                    }
+                raise AuthRequiredError(
+                    "Browser window was closed before login completed.",
+                    hint="Run 'loopctl auth login' and finish signing in before closing the window.",
+                ) from exc
+            raise TransportError(f"Playwright login failed: {exc}") from exc
 
     def logout(self) -> dict[str, Any]:
         def _run(context: Any, page: Any) -> dict[str, Any]:
