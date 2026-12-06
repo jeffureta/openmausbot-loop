@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import signal
 import sys
 from typing import Any, Sequence
 
-from loopctl.models import LoopError
+from loopctl.models import LoopError, TransportTimeoutError
 from loopctl.service import LoopService
 
 
@@ -62,6 +63,7 @@ def _build_parser() -> argparse.ArgumentParser:
     r_show = roster_sub.add_parser("show", parents=[json_parent])
     r_show.add_argument("shift_id")
     roster_sub.add_parser("diff", parents=[json_parent])
+    roster_sub.add_parser("next", parents=[json_parent])
     r_exp = roster_sub.add_parser("export", parents=[json_parent])
     r_exp.add_argument("--format", choices=["ics"], default="ics")
     r_exp.add_argument("--out", default=None)
@@ -174,6 +176,8 @@ def _dispatch(args: argparse.Namespace, svc: LoopService) -> Any:
             return svc.roster_show(args.shift_id)
         if args.roster_cmd == "diff":
             return svc.roster_diff()
+        if args.roster_cmd == "next":
+            return svc.roster_next()
         if args.roster_cmd == "export":
             return svc.roster_export_ics(out_path=args.out)
 
@@ -259,11 +263,41 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(list(argv) if argv is not None else None)
     as_json = bool(getattr(args, "json", False))
 
+    is_auth_login = args.command == "auth" and getattr(args, "auth_cmd", None) == "login"
+    use_alarm = hasattr(signal, "SIGALRM") and not is_auth_login
+    prev_handler = None
+
+    def _on_timeout(_signum: int, _frame: Any) -> None:
+        raise TransportTimeoutError(
+            f"Command timed out after {svc.config.command_timeout}s.",
+            hint="Retry the command or increase LOOP_COMMAND_TIMEOUT.",
+        )
+
     try:
         with LoopService() as svc:
-            data = _dispatch(args, svc)
+            if use_alarm:
+                prev_handler = signal.signal(signal.SIGALRM, _on_timeout)
+                signal.alarm(svc.config.command_timeout)
+            try:
+                data = _dispatch(args, svc)
+            finally:
+                if use_alarm:
+                    signal.alarm(0)
+                    if prev_handler is not None:
+                        signal.signal(signal.SIGALRM, prev_handler)
         _emit({"ok": True, "data": data}, as_json=as_json)
         return 0
     except LoopError as exc:
         _emit(exc.to_dict(), as_json=as_json)
+        return 1
+    except Exception as exc:
+        _emit(
+            {
+                "ok": False,
+                "error_code": "INTERNAL_ERROR",
+                "message": str(exc),
+                "hint": "Report this error to the user.",
+            },
+            as_json=as_json,
+        )
         return 1

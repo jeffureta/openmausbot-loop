@@ -23,6 +23,7 @@ from loopctl.models import (
     DutyRequestKind,
     GuardrailViolationError,
     LoopError,
+    NoRosterDataError,
 )
 from loopctl.store import LoopStore
 from loopctl.transport import LoopTransport, create_transport
@@ -137,6 +138,25 @@ class LoopService:
         self, date_from: str | None = None, date_to: str | None = None
     ) -> list[dict[str, Any]]:
         return [s.to_dict() for s in self.store.list_shifts(date_from=date_from, date_to=date_to)]
+
+    def roster_next(self, *, today: date | None = None) -> dict[str, Any]:
+        """Return the earliest upcoming shift >= today from the local store."""
+        ref_date = (today or date.today()).isoformat()
+        shifts = self.store.list_shifts(date_from=ref_date)
+        if not shifts:
+            raise NoRosterDataError(
+                f"No upcoming shifts found on or after {ref_date}.",
+                hint="Run 'loopctl sync --scope roster --json' once and report to the user if it fails or returns empty.",
+            )
+        earliest = min(shifts, key=lambda s: (s.date, s.start_time, s.shift_id))
+        last_synced_at: str | None = None
+        for entry in self.store.list_audit(limit=50):
+            if entry.event_type == "SYNC":
+                counts = entry.detail.get("counts") if isinstance(entry.detail, dict) else None
+                if isinstance(counts, dict) and int(counts.get("shifts") or 0) > 0:
+                    last_synced_at = entry.timestamp
+                    break
+        return {"shift": earliest.to_dict(), "last_synced_at": last_synced_at}
 
     def roster_show(self, shift_id: str) -> dict[str, Any]:
         shift = self.store.get_shift(shift_id)
