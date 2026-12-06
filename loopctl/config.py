@@ -27,6 +27,7 @@ class LoopConfig:
     portal_mode: str = "loop"
     browser_channel: str | None = "chrome"
     chrome_path: Path | None = None
+    command_timeout: int = 90
 
     def page_url(self, path: str) -> str:
         """Build a Loop SPA or EmployeeOnlineHealth tenant URL for a given route path."""
@@ -142,6 +143,27 @@ def load_config(env: Mapping[str, str] | None = None) -> LoopConfig:
     )
     chrome_path = Path(raw_chrome_path) if raw_chrome_path else None
 
+    raw_timeout = (
+        source.get("LOOP_COMMAND_TIMEOUT", "").strip()
+        or file_cfg.get("command_timeout", "").strip()
+        or file_cfg.get("LOOP_COMMAND_TIMEOUT", "").strip()
+    )
+    if raw_timeout:
+        try:
+            command_timeout = int(raw_timeout)
+        except ValueError as exc:
+            raise ConfigRequiredError(
+                f"Invalid command_timeout '{raw_timeout}'; must be a positive integer.",
+                hint="Set LOOP_COMMAND_TIMEOUT to a positive integer (seconds).",
+            ) from exc
+        if command_timeout <= 0:
+            raise ConfigRequiredError(
+                f"Invalid command_timeout '{raw_timeout}'; must be a positive integer.",
+                hint="Set LOOP_COMMAND_TIMEOUT to a positive integer (seconds).",
+            )
+    else:
+        command_timeout = 90
+
     return LoopConfig(
         base_url=base_url,
         tenant=tenant,
@@ -152,4 +174,5 @@ def load_config(env: Mapping[str, str] | None = None) -> LoopConfig:
         portal_mode=portal_mode,
         browser_channel=browser_channel,
         chrome_path=chrome_path,
+        command_timeout=command_timeout,
     )

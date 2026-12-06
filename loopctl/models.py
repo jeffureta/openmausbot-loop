@@ -78,6 +78,30 @@ class TransportError(LoopError):
     """Raised when browser/transport operations fail."""
 
     default_code = "TRANSPORT_ERROR"
+
+
+class TransportTimeoutError(LoopError):
+    """Raised when a browser or command operation exceeds its timeout."""
+
+    default_code = "TRANSPORT_TIMEOUT"
+    default_message = "Loop operation timed out."
+    default_hint = "Retry the command or increase LOOP_COMMAND_TIMEOUT."
+
+
+class ScrapeEmptyError(LoopError):
+    """Raised when scraping a page returns zero expected rows."""
+
+    default_code = "SCRAPE_EMPTY"
+    default_message = "Scrape returned no rows."
+    default_hint = "Selectors may need calibration via 'loopctl inspect'."
+
+
+class NoRosterDataError(LoopError):
+    """Raised when no upcoming shifts are available in the local store."""
+
+    default_code = "NO_ROSTER_DATA"
+    default_message = "No upcoming shifts found in local store."
+    default_hint = "Run 'loopctl sync --scope roster --json' once and report to the user if it fails or returns empty."
     default_message = "Transport operation failed."
     default_hint = "Run 'loopctl inspect' or check selectors and network connectivity."
 

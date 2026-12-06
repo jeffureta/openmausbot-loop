@@ -22,15 +22,26 @@ from loopctl.models import (
     LeaveRequest,
     LeaveStatus,
     Notice,
+    ScrapeEmptyError,
     Shift,
     ShiftSwap,
     SwapStatus,
     TransportError,
+    TransportTimeoutError,
 )
 from loopctl.transport.redactor import redact_snapshot
 from loopctl.transport.selectors import load_selectors
 
 _T = TypeVar("_T")
+
+
+def _playwright_error_types() -> tuple[type[BaseException], type[BaseException]] | tuple[()]:
+    try:
+        from playwright.sync_api import Error as PlaywrightError
+        from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+        return PlaywrightTimeoutError, PlaywrightError
+    except ImportError:
+        return ()
 _LOGIN_URL_MARKERS = (
     "account/login",
     "/login",
@@ -149,7 +160,22 @@ class PlaywrightLoopTransport:
             context = pw.chromium.launch_persistent_context(**launch_kwargs)
             try:
                 page = context.pages[0] if context.pages else context.new_page()
+                page.set_default_navigation_timeout(30_000)
+                page.set_default_timeout(30_000)
                 return callback(context, page)
+            except Exception as exc:
+                err_types = _playwright_error_types()
+                if len(err_types) == 2:
+                    pw_timeout, pw_error = err_types
+                    if isinstance(exc, pw_timeout):
+                        raise TransportTimeoutError(
+                            f"Browser operation timed out: {str(exc).splitlines()[0]}"
+                        ) from exc
+                    if isinstance(exc, pw_error):
+                        raise TransportError(
+                            f"Browser operation failed: {str(exc).splitlines()[0]}"
+                        ) from exc
+                raise
             finally:
                 try:
                     context.close()
@@ -317,6 +343,11 @@ class PlaywrightLoopTransport:
         def _run(_context: Any, page: Any) -> list[Shift]:
             self._goto_authenticated(page, "roster")
             rows = self._extract_rows(page, self.selectors["roster"]["shift_row"])
+            if not rows:
+                raise ScrapeEmptyError(
+                    "Roster page returned no shift rows.",
+                    hint="Roster selectors returned no shifts; selectors need calibration via 'loopctl inspect'. Report this to the user and do not debug loopctl source.",
+                )
             shifts: list[Shift] = []
             for idx, row in enumerate(rows, start=1):
                 date_val = row.get("date") or ""
