@@ -158,13 +158,13 @@ class PlaywrightLoopTransport:
             launch_kwargs["ignore_default_args"] = ["--use-mock-keychain"]
         with sync_playwright() as pw:
             context = pw.chromium.launch_persistent_context(**launch_kwargs)
-            err_types = _playwright_error_types()
             try:
                 page = context.pages[0] if context.pages else context.new_page()
                 page.set_default_navigation_timeout(30_000)
                 page.set_default_timeout(30_000)
                 return callback(context, page)
             except Exception as exc:
+                err_types = _playwright_error_types()
                 if len(err_types) == 2:
                     pw_timeout, pw_error = err_types
                     if isinstance(exc, pw_timeout):
